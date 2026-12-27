@@ -344,7 +344,8 @@ contract GuildCaspr12KTest is Test {
         vm.prank(bob);
         guild.safeTransferFrom(alice, bob, id);
         assertEq(guild.ownerOf(id), bob);
-        assertEq(guild.atDidOf(id), DID_A);
+        assertEq(guild.atDidOf(id), "");
+        assertEq(guild.tokenIdOfDid(DID_A), 0);
         assertEq(guild.tileLabelOf(id), keccak256("label"));
     }
 
@@ -602,8 +603,11 @@ contract GuildCaspr12KTest is Test {
         (to,) = guild.recoveryOf(alice);
         assertEq(to, newWallet);
 
-        // Two on another wallet replace it, with a fresh timelock.
+        // Two fresh ones on another wallet replace it, with a fresh timelock.
         _approve(g3, otherWallet);
+        (to,) = guild.recoveryOf(alice);
+        assertEq(to, newWallet);
+        _approve(g1, otherWallet);
         uint256 readyAt;
         (to, readyAt) = guild.recoveryOf(alice);
         assertEq(to, otherWallet);

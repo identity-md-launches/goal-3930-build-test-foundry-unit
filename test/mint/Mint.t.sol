@@ -265,8 +265,8 @@ contract MintDidTest is MintFixture {
         rejectBinding(bob, id);
         vm.prank(bob);
         guild.transferFrom(alice, bob, id);
-        assertEq(guild.atDidOf(id), A);
-        assertEq(guild.tokenIdOfDid(A), id);
+        assertEq(guild.atDidOf(id), "");
+        assertEq(guild.tokenIdOfDid(A), 0);
         rejectBinding(alice, id);
         vm.startPrank(bob);
         guild.lockAsBadge(id);

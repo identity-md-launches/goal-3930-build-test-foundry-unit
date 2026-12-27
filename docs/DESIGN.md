@@ -23,19 +23,20 @@ from section 4 of the public spec and the build brief. Rules marked **[added]** 
 ## Mints
 
 - `mintImdExclusive(to)`: authority only (`NotAuthority`), to any nonzero address.
-- `mintProofHouse()`: open, no limit per wallet.
-- `mintGameLeader()`: the hook must qualify the caller at that moment (`NotQualified`), once a wallet ever (`AlreadyMintedGameLeader`), even after the badge is transferred or recovered.
+- `mintProofHouse()`: open, no limit per wallet. One wallet can take the whole cohort, so weights do not count people.
+- `mintGameLeader()`: the hook must qualify the caller at that moment (`NotQualified`), once a wallet ever (`AlreadyMintedGameLeader`), even after the badge is transferred or recovered. The Sepolia mock hook qualifies anyone, so there this cohort proves nothing, and the hook cannot be changed.
 - `mintAtprotoBridge(did)`: binds the badge to `did`, no limit per wallet beyond one DID each.
 
 ## DIDs and labels
 
 - A DID is exactly `did:plc:` and 24 characters of `a-z2-7`, else `InvalidDid`.
 - A DID is bound to at most one badge at a time, else `DidInUse`. `tokenIdOfDid` gives the badge, or 0.
-- `bindAtDid(tokenId, did)`: the owner moves a cohort 3 badge (`NotAtprotoBadge`) to an unused DID, locked or not.
+- `bindAtDid(tokenId, did)`: the owner binds a cohort 3 badge (`NotAtprotoBadge`) to an unused DID, locked or not.
 - **[added]** The old DID becomes unused again, so one badge can hold only one DID out of others' reach. Binding to the DID it already has reverts.
-- **[added]** Nothing on chain proves control of a DID. A binding is the holder's claim, and the first to claim a DID keeps it.
+- **[added]** Nothing on chain proves control of a DID. A binding is the holder's claim, and the first to claim a DID keeps it, so anyone can take a DID that is not theirs. A consumer must accept `atDidOf` only when the DID's own document names `ownerOf(tokenId)`.
 - `setSwornTileLabel(tokenId, labelHash)`: the owner sets the label of a badge of any cohort, locked or not. **[added]** Zero clears it.
-- **[added]** DID and label stay with the badge when it is transferred or recovered.
+- **[added]** A transfer to another wallet ends the DID binding: `atDidOf` becomes empty, the DID becomes unused, and `AtDidBound` with an empty DID and `MetadataUpdate` are emitted. The new owner may bind their own. This is the only way a cohort 3 badge comes to have no DID.
+- **[added]** The label stays with the badge when it is transferred. DID and label both stay when it is recovered.
 - **[added]** `stackedAvatarHash(tokenIds)` = `keccak256(abi.encode(uint256[] tokenIds, uint8[] faces, bytes32[] labels))`. Order matters, repeats are allowed, an empty list reverts `EmptyTokenList`, and an unminted id reverts.
 
 ## Locks
@@ -48,6 +49,7 @@ from section 4 of the public spec and the build brief. Rules marked **[added]** 
 - **[added]** Only an unlocked badge can be locked, so changing the kind of lock means unlocking first (`BadgeLocked`, `WrongLockState`).
 - **[added]** An anchor without code is refused (`InvalidAnchor`), since it could never permit an unlock.
 - An anchor that never permits the unlock, or reverts, holds the badge for good. No one can override it. This is the holder's risk on opting in.
+- An `EXTERNAL_LOCKED` badge stays locked but can still change owner by recovery, without the anchor being asked. A holder can name their own addresses as guardians, so an anchor must read `ownerOf` and never assume that the wallet that locked a badge still holds it.
 - **[added]** Approvals can be given while locked and outlive the lock. They act again once the badge is unlocked.
 - Each lock and unlock emits `Locked` or `Unlocked` (ERC-5192). An external lock also emits `ExternalAnchorSet`.
 
@@ -66,14 +68,16 @@ from section 4 of the public spec and the build brief. Rules marked **[added]** 
 - `initiateOrApproveRecovery(wallet, newWallet)`: guardians only (`NotGuardian`), `newWallet` neither zero nor `wallet` (`InvalidNewWallet`).
 - Two approvals (`RECOVERY_QUORUM`) on one `newWallet` start the 2 days (`RECOVERY_DELAY`). A third does not restart them.
 - **[added]** A guardian has one standing approval. A later one for another wallet replaces it; the same again reverts `AlreadyApproved`.
-- **[added]** A scheduled recovery stands if one guardian then changes its approval. A quorum on another new wallet replaces it and starts a fresh 2 days, so guardians can correct a wrong address when the old wallet is lost.
-- **[added]** A scheduled recovery does not expire.
+- **[added]** Scheduling a recovery uses up every approval given so far, and `recoveryApprovalOf` then reads zero. A guardian may approve again.
+- **[added]** A scheduled recovery stands if one guardian then changes its approval. Two approvals given after it was scheduled, on another new wallet, replace it and start a fresh 2 days, so guardians can correct a wrong address when the old wallet is lost.
+- **[added]** A scheduled recovery does not expire, and covers badges the wallet acquires later. The wallet can cancel it at any time.
 - `executeBadgeRecovery(wallet, tokenIds)` works from exactly 2 days after the quorum (`RecoveryNotReady`).
 - **[added]** Only the approved new wallet can execute (`NotNewWallet`). So nobody can spend the recovery on a partial list, and nothing moves to an address no one controls.
 - It moves the listed badges, locked or not, and keeps lock state, anchor and counts. Token approvals are cleared. The list must not be empty (`EmptyTokenList`), and every badge must be the wallet's, or all of it reverts.
 - **[added]** One execution ends the recovery, so list every badge. What is left out needs a new quorum and 2 days.
-- `cancelRecovery()` is the wallet's alone, before or after the quorum. **[added]** With no approval standing it reverts `NoRecovery`.
+- `cancelRecovery()` is the wallet's alone, before or after the quorum. **[added]** With no approval standing and nothing scheduled it reverts `NoRecovery`.
 - `epoch(wallet)` rises by one on new guardians, cancel and execute, never falls, and voids every earlier approval.
+- An approval does not name an epoch, so one sent before a cancel but mined after it counts in the new epoch. It is still one approval of two.
 - Recovery answers a lost key, not a stolen one: whoever holds the old key can still cancel, transfer or rename the guardians.
 - Two colluding guardians can take the badges of a wallet that does not cancel within 2 days. That is the trust a holder gives by naming them.
 
@@ -81,7 +85,7 @@ from section 4 of the public spec and the build brief. Rules marked **[added]** 
 
 - `tokenURI` is `data:application/json;base64,`, with `CasprFaces.svg(face)` as a base64 SVG image.
 - Attributes: `Cohort`, `Face`, `Lock State`, then `AT DID` and `Tile Label` when set.
-- `MetadataUpdate` (ERC-4906) is emitted on each lock, unlock, DID move and label change. Mint and recovery change nothing it shows. `BatchMetadataUpdate` is never emitted.
+- `MetadataUpdate` (ERC-4906) is emitted on each lock, unlock, DID change (a transfer that ends a binding included) and label change. Mint and recovery change nothing it shows. `BatchMetadataUpdate` is never emitted.
 - Weight is not shown, because other holders' locks change it.
 - `supportsInterface` is true for ERC-165, ERC-721, ERC-721 Metadata, `0x49064906` and `0xb45a3c0e`.
 - Every view of one badge reverts `ERC721NonexistentToken` for an unminted id.
@@ -119,5 +123,6 @@ Errors: `ZeroAddress`, `NotAuthority`, `CohortSoldOut`, `NotQualified`, `Already
 
 ## Measured
 
-With solc 0.8.38 and the repository's `foundry.toml`: runtime size 17,479 bytes (limit 24,576), and about
-193,000 gas for the dearest `tokenURI` call among the nine faces of plain badges, before a DID or label.
+With solc 0.8.26 and the repository's `foundry.toml`: runtime size 18,324 bytes (limit 24,576), and about
+195,000 gas for the dearest `tokenURI` call among the nine faces of plain badges, before a DID or label.
+Another compiler version gives slightly different figures.

@@ -49,7 +49,8 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     event BadgeMinted(uint256 indexed tokenId, Cohort indexed cohort, uint8 face);
     /// @notice Emitted, with {Locked}, when a badge is locked to an external anchor.
     event ExternalAnchorSet(uint256 indexed tokenId, address indexed anchor);
-    /// @notice Emitted when a cohort 3 badge is bound to a DID, at mint and on each move.
+    /// @notice Emitted when a cohort 3 badge is bound to a DID, at mint and on each move. An empty `did`
+    ///         means a transfer has ended the binding.
     event AtDidBound(uint256 indexed tokenId, string did);
     /// @notice Emitted when a holder sets or clears a tile label.
     event TileLabelSet(uint256 indexed tokenId, bytes32 labelHash);
@@ -96,7 +97,7 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     error NotGuardian(address wallet, address caller);
     /// @notice The new wallet is zero or the wallet being recovered.
     error InvalidNewWallet(address newWallet);
-    /// @notice The guardian's standing approval is already for this new wallet.
+    /// @notice The guardian's counted approval is already for this new wallet.
     error AlreadyApproved(address guardian, address newWallet);
     /// @notice The wallet has nothing to cancel, or no quorum to execute.
     error NoRecovery(address wallet);
@@ -189,7 +190,7 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     // DIDs and tile labels
     // ---------------------------------------------------------------------------------------------
 
-    /// @notice Move your ATPROTO_BRIDGE badge to a DID no badge is bound to. The old DID is freed.
+    /// @notice Bind your ATPROTO_BRIDGE badge to a DID no badge is bound to. Its old DID, if any, is freed.
     function bindAtDid(uint256 tokenId, string calldata did) external {
         _requireBadgeOwner(tokenId);
         if (_badges[tokenId].cohort != Cohort.ATPROTO_BRIDGE) revert NotAtprotoBadge(tokenId);
@@ -226,7 +227,7 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
 
     /// @notice Lock your badge until `anchor` permits the unlock.
     /// @dev An anchor that never permits it, or stops working, locks the badge for good. Nobody can
-    ///      override an anchor.
+    ///      override an anchor. Social recovery can still move the badge, locked, to a new wallet.
     function lockToExternalBadge(uint256 tokenId, address anchor) external {
         if (anchor.code.length == 0) revert InvalidAnchor(anchor);
         _lock(tokenId, LockState.EXTERNAL_LOCKED, anchor);
@@ -262,8 +263,9 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
 
     /// @notice As a guardian of `wallet`, approve moving its badges to `newWallet`.
     /// @dev A guardian has one standing approval, and a later one replaces it. The second approval on
-    ///      one new wallet starts the timelock. A scheduled recovery stands until it is executed, the
-    ///      wallet voids it, or a quorum on another new wallet replaces it with a fresh timelock.
+    ///      one new wallet starts the timelock and uses up every approval given so far. A scheduled
+    ///      recovery stands until it is executed, the wallet voids it, or two approvals given after it
+    ///      on another new wallet replace it with a fresh timelock.
     function initiateOrApproveRecovery(address wallet, address newWallet) external {
         address[3] memory guardians = _guardians[wallet];
         if (msg.sender != guardians[0] && msg.sender != guardians[1] && msg.sender != guardians[2]) {
@@ -286,6 +288,10 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
             uint256 readyAt = block.timestamp + RECOVERY_DELAY;
             recovery.newWallet = newWallet;
             recovery.readyAt = uint64(readyAt);
+            // Used up, so that no leftover approval lets one guardian alone replace this recovery.
+            for (uint256 i; i < 3; ++i) {
+                delete approved[guardians[i]];
+            }
             emit RecoveryScheduled(wallet, newWallet, current, readyAt);
         }
     }
@@ -293,10 +299,11 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     /// @notice Void every approval to recover the calling wallet, before or after the quorum.
     function cancelRecovery() external {
         address[3] memory guardians = _guardians[msg.sender];
-        mapping(address guardian => address) storage approved = _approvedNewWallet[msg.sender][epoch[msg.sender]];
+        uint256 current = epoch[msg.sender];
+        mapping(address guardian => address) storage approved = _approvedNewWallet[msg.sender][current];
         if (
-            approved[guardians[0]] == address(0) && approved[guardians[1]] == address(0)
-                && approved[guardians[2]] == address(0)
+            _recoveries[msg.sender][current].newWallet == address(0) && approved[guardians[0]] == address(0)
+                && approved[guardians[1]] == address(0) && approved[guardians[2]] == address(0)
         ) revert NoRecovery(msg.sender);
         emit RecoveryCancelled(msg.sender, ++epoch[msg.sender]);
     }
@@ -369,7 +376,7 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
                 + cohortLockedCount[Cohort.ATPROTO_BRIDGE]);
     }
 
-    /// @notice DID a badge is bound to, or the empty string outside ATPROTO_BRIDGE.
+    /// @notice DID a badge is bound to, or the empty string outside ATPROTO_BRIDGE and after a transfer.
     function atDidOf(uint256 tokenId) external view returns (string memory) {
         _requireOwned(tokenId);
         return _atDids[tokenId];
@@ -401,7 +408,8 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
         return _guardians[wallet];
     }
 
-    /// @notice The new wallet a guardian approves for `wallet` in the current epoch, or zero.
+    /// @notice The new wallet a guardian's counted approval names for `wallet`, or zero. Scheduling a
+    ///         recovery and a new epoch both clear it.
     function recoveryApprovalOf(address wallet, address guardian) external view returns (address) {
         return _approvedNewWallet[wallet][epoch[wallet]][guardian];
     }
@@ -440,10 +448,17 @@ contract GuildCaspr12K is ERC721, IERC4906, IERC5192 {
     // Internals
     // ---------------------------------------------------------------------------------------------
 
-    /// @dev Every ERC-721 transfer passes here, and a locked badge stops. Mints pass as unlocked.
-    function _update(address to, uint256 tokenId, address auth) internal override returns (address) {
+    /// @dev Every ERC-721 transfer passes here, and a locked badge stops. Mints pass as unlocked. A DID is
+    ///      its holder's claim, so it ends when the badge goes to someone else. Recovery skips this.
+    function _update(address to, uint256 tokenId, address auth) internal override returns (address from) {
         if (_badges[tokenId].lockState != LockState.UNLOCKED) revert BadgeLocked(tokenId);
-        return super._update(to, tokenId, auth);
+        from = super._update(to, tokenId, auth);
+        if (from != to && bytes(_atDids[tokenId]).length != 0) {
+            delete tokenIdOfDid[_atDids[tokenId]];
+            delete _atDids[tokenId];
+            emit AtDidBound(tokenId, "");
+            emit MetadataUpdate(tokenId);
+        }
     }
 
     /// @dev Uses _mint, not _safeMint: the receiver is never called.
