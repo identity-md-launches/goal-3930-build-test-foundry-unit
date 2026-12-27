@@ -1,0 +1,29 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+libs = ["lib"]
+
+# No solc release is pinned: `offline` makes forge pick the newest installed
+# compiler that satisfies the pragmas and never try to download one.
+offline = true
+# Fixed, so the target does not drift with the compiler that gets picked.
+evm_version = "cancun"
+
+# Sized for a full ERC-721 with an on-chain SVG under EIP-170 (24,576 bytes).
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+
+# Required by the launch flow: no metadata hash in the deployed bytecode.
+bytecode_hash = "none"
+
+fs_permissions = [{ access = "read", path = "./test/fixtures" }]
+
+[fuzz]
+runs = 512
+
+[invariant]
+runs = 64
+depth = 64
