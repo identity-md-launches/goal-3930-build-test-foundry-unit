@@ -9,7 +9,7 @@ import {SepoliaMockScoreboardHook} from "../../src/SepoliaMockScoreboardHook.sol
 ///         into `stackedAvatarHash`, and checks the result against an independently computed hash,
 ///         and that reordering or an empty or unminted-id list behave as specified.
 contract AvatarHashFuzzTest is Test {
-    uint256 internal constant M = 10;
+    uint256 internal constant M = 20;
 
     GuildCaspr12K internal guild;
     SepoliaMockScoreboardHook internal hook;
@@ -29,9 +29,11 @@ contract AvatarHashFuzzTest is Test {
 
     /// forge-config: default.fuzz.runs = 1000
     function testFuzz_StackedAvatarHashMatchesModel(uint256 seed, uint8 listLenSeed, uint256 labelMaskSeed) public {
+        bytes32[M] memory labels;
         for (uint256 i; i < M; ++i) {
             if ((bound(labelMaskSeed, 0, (1 << M) - 1) >> i) & 1 == 1) {
                 bytes32 label = keccak256(abi.encode(seed, "label", i));
+                labels[i] = label;
                 vm.prank(alice);
                 guild.setSwornTileLabel(mintedIds[i], label);
             }
@@ -44,16 +46,15 @@ contract AvatarHashFuzzTest is Test {
         for (uint256 j; j < listLen; ++j) {
             uint256 idx = bound(uint256(keccak256(abi.encode(seed, "idx", j))), 0, M - 1);
             list[j] = mintedIds[idx];
-            expFaces[j] = guild.casprFaceOf(mintedIds[idx]);
-            expLabels[j] = guild.tileLabelOf(mintedIds[idx]);
+            expFaces[j] = uint8((mintedIds[idx] - 1) % 9);
+            expLabels[j] = labels[idx];
         }
 
         bytes32 expected = keccak256(abi.encode(list, expFaces, expLabels));
         assertEq(guild.stackedAvatarHash(list), expected);
     }
 
-    /// @dev Reversing a list of at least two distinct tokens must change the hash whenever the tokens
-    ///      differ in face or label, since the hash is taken over the list in order.
+    /// @dev Reversing a list of two distinct tokens must change the hash, taken over the list in order.
     /// forge-config: default.fuzz.runs = 1000
     function testFuzz_StackedAvatarHashOrderMatters(uint256 seed) public view {
         uint256 idxA = bound(uint256(keccak256(abi.encode(seed, "a"))), 0, M - 1);
@@ -72,11 +73,16 @@ contract AvatarHashFuzzTest is Test {
     }
 
     /// forge-config: default.fuzz.runs = 256
-    function testFuzz_StackedAvatarHashRevertsOnUnmintedId(uint256 unmintedOffset) public {
-        uint256 tokenId = guild.totalSupply() + 1 + bound(unmintedOffset, 0, 1_000_000);
-        uint256[] memory list = new uint256[](1);
-        list[0] = tokenId;
-        vm.expectRevert();
+    function testFuzz_StackedAvatarHashRevertsOnUnmintedId(uint256 unminted, uint256 length, uint256 position) public {
+        // Zero, or any id past the last one minted, anywhere in a list of minted ids.
+        unminted = bound(unminted, M, type(uint256).max);
+        if (unminted == M) unminted = 0;
+        uint256[] memory list = new uint256[](bound(length, 1, M));
+        for (uint256 i; i < list.length; ++i) {
+            list[i] = mintedIds[i];
+        }
+        list[bound(position, 0, list.length - 1)] = unminted;
+        vm.expectRevert(abi.encodeWithSignature("ERC721NonexistentToken(uint256)", unminted));
         guild.stackedAvatarHash(list);
     }
 

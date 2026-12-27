@@ -72,7 +72,48 @@ contract MintCapsFuzzTest is Test {
         }
     }
 
+    /// @dev From an empty collection, a random order of the four mints with refused calls mixed in:
+    ///      ids run 1, 2, 3... and every badge has the cohort, owner and face its mint gave it.
+    /// forge-config: default.fuzz.runs = 512
+    function testFuzz_MintOrderKeepsIdsAndCounts(uint256 orderSeed, uint256 steps) public {
+        steps = bound(steps, 1, 30);
+        uint256[4] memory minted;
+        uint256 supply;
+        for (uint256 i; i < steps; ++i) {
+            uint8 cohort = uint8(bound(uint256(keccak256(abi.encode(orderSeed, i))), 0, 3));
+            _refusedMints(i);
+            _qualifyIfGameLeader(cohort, i);
+            uint256 tokenId = _mintCohort(cohort, i);
+            ++minted[cohort];
+            assertEq(tokenId, ++supply);
+            assertEq(guild.totalSupply(), supply);
+            assertEq(guild.ownerOf(tokenId), _addr(i));
+            assertEq(uint8(guild.cohortOf(tokenId)), cohort);
+            assertEq(guild.casprFaceOf(tokenId), (tokenId - 1) % 9);
+            assertFalse(guild.locked(tokenId));
+            if (cohort == 2) {
+                vm.expectRevert(abi.encodeWithSelector(GuildCaspr12K.AlreadyMintedGameLeader.selector, _addr(i)));
+                vm.prank(_addr(i));
+                guild.mintGameLeader();
+            }
+            for (uint256 c; c < 4; ++c) {
+                assertEq(guild.cohortMinted(GuildCaspr12K.Cohort(c)), minted[c]);
+            }
+        }
+    }
+
     // Helpers -------------------------------------------------------------------------------------
+
+    /// @dev Neither the wrong authority nor an unqualified wallet can mint.
+    function _refusedMints(uint256 i) internal {
+        address stranger = _addr(i);
+        vm.expectRevert(abi.encodeWithSelector(GuildCaspr12K.NotAuthority.selector, stranger));
+        vm.prank(stranger);
+        guild.mintImdExclusive(stranger);
+        vm.expectRevert(abi.encodeWithSelector(GuildCaspr12K.NotQualified.selector, stranger));
+        vm.prank(stranger);
+        guild.mintGameLeader();
+    }
 
     function _setCohortMinted(uint8 cohort, uint256 value) internal {
         uint256 slot = stdstore.target(address(guild)).sig("cohortMinted(uint8)").with_key(cohort).find();

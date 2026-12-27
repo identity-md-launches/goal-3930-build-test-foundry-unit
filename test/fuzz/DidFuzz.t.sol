@@ -68,6 +68,43 @@ contract DidFuzzTest is Test {
         }
     }
 
+    /// @dev One byte of a bound DID is replaced, half the time by a neighbour of the allowed ranges.
+    ///      Moving the badge there works exactly when the model accepts the text and it is unused,
+    ///      and only then frees the old DID.
+    /// forge-config: default.fuzz.runs = 1000
+    function testFuzz_OneByteAwayFromValid(uint256 seed, uint256 position, uint256 replacement, bool edge) public {
+        bytes memory edges = "`az{1278AZ/:";
+        bytes memory candidate = _withPrefix(_validSuffix(seed));
+        string memory first = string(bytes.concat(candidate));
+        position = bound(position, 0, 31);
+        candidate[position] =
+            edge ? edges[bound(replacement, 0, edges.length - 1)] : bytes1(uint8(bound(replacement, 0, 255)));
+        string memory second = string(candidate);
+
+        vm.prank(alice);
+        uint256 id = guild.mintAtprotoBridge(first);
+        vm.expectRevert(abi.encodeWithSelector(GuildCaspr12K.DidInUse.selector, id));
+        guild.mintAtprotoBridge(first);
+
+        bool moves;
+        if (!_isValidDid(candidate)) {
+            vm.expectRevert(GuildCaspr12K.InvalidDid.selector);
+        } else if (keccak256(candidate) == keccak256(bytes(first))) {
+            vm.expectRevert(abi.encodeWithSelector(GuildCaspr12K.DidInUse.selector, id));
+        } else {
+            moves = true;
+        }
+        vm.prank(alice);
+        guild.bindAtDid(id, second);
+
+        assertEq(guild.atDidOf(id), moves ? second : first);
+        assertEq(guild.tokenIdOfDid(first), moves ? 0 : id);
+        if (moves) {
+            assertEq(guild.tokenIdOfDid(second), id);
+            assertEq(guild.mintAtprotoBridge(first), id + 1);
+        }
+    }
+
     // Model, independent of the contract --------------------------------------------------------
 
     function _isValidDid(bytes memory b) internal pure returns (bool) {
